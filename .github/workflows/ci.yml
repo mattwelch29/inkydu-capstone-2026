@@ -65,8 +65,9 @@ jobs:
     # "inkydu-preview" artifact. Each page plays its bundled narration in full (mic
     # muted, no network) so the read-along highlight runs; the recording has no audio.
     name: App preview (Bunnyfield VS McFluff)
-    runs-on: macos-latest
-    needs: app
+    # Independent of the "app" tests job (no `needs:`) so a macOS runner shortage on
+    # one job doesn't skip the other; macos-26 is the image this preview was built on.
+    runs-on: macos-26
     timeout-minutes: 50
     env:
       PREVIEW_STORY: story
