@@ -86,3 +86,81 @@ jobs:
       #       CODE_SIGNING_ALLOWED=NO \
       #       CODE_SIGNING_REQUIRED=NO \
       #       CODE_SIGN_IDENTITY=""
+
+  preview:
+    # Launches the app in an iPhone Simulator and uploads a screen recording plus
+    # screenshots as a downloadable artifact ("inkydu-preview") on the run page — a way
+    # to see the app without a Mac. Video only: no audio, no mic, no taps. Uses the
+    # DEBUG-only -InkyduPreviewStory launch argument (ContentView.swift) to open a story.
+    name: App preview (Simulator recording)
+    runs-on: macos-26
+    needs: app
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v5
+      - name: Select Xcode 26
+        run: |
+          sudo xcode-select -s "$(ls -d /Applications/Xcode_26*.app | sort -V | tail -n 1)"
+          xcodebuild -version
+      - name: Build Debug app for Simulator
+        run: |
+          set -o pipefail
+          xcodebuild build \
+            -project Inkydu.xcodeproj \
+            -scheme Inkydu \
+            -configuration Debug \
+            -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath build \
+            -skipPackagePluginValidation \
+            -skipMacroValidation \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" 2>&1 | tail -n 30
+      - name: Run in Simulator and record
+        timeout-minutes: 12
+        run: |
+          set -euo pipefail
+          APP=$(find build/Build/Products/Debug-iphonesimulator -maxdepth 1 -name '*.app' | head -n 1)
+          BUNDLE_ID=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Info.plist")
+          echo "App: $APP ($BUNDLE_ID)"
+
+          UDID=$(xcrun simctl list devices available -j | python3 -c "
+          import sys, json
+          devs = json.load(sys.stdin)['devices']
+          print(next(d['udid'] for rt, ds in sorted(devs.items(), reverse=True) if 'iOS' in rt
+                     for d in ds if d['name'].startswith('iPhone')))")
+          echo "Simulator: $UDID"
+          xcrun simctl boot "$UDID"
+          xcrun simctl bootstatus "$UDID" -b
+          xcrun simctl install "$UDID" "$APP"
+          xcrun simctl privacy "$UDID" grant microphone "$BUNDLE_ID" || true
+
+          mkdir -p preview
+          shot() { xcrun simctl io "$UDID" screenshot "preview/$1.png" || true; }
+
+          xcrun simctl io "$UDID" recordVideo --codec=h264 --force preview/inkydu.mp4 &
+          REC=$!
+          sleep 3
+
+          # 1) Plain launch: the adult-facing launch screen.
+          xcrun simctl launch "$UDID" "$BUNDLE_ID"
+          sleep 8; shot 01-launch
+          xcrun simctl terminate "$UDID" "$BUNDLE_ID" || true
+          sleep 2
+
+          # 2) Straight into Goldilocks, advancing a page every 12s.
+          xcrun simctl launch "$UDID" "$BUNDLE_ID" -InkyduPreviewStory story2 -InkyduPreviewPageSeconds 12
+          sleep 4;  shot 02-library
+          sleep 6;  shot 03-story-page1
+          for n in 2 3 4 5; do sleep 12; shot "04-story-page$n"; done
+
+          kill -INT "$REC" || true
+          wait "$REC" || true
+          ls -la preview
+      - name: Upload preview
+        if: always()
+        uses: actions/upload-artifact@v5
+        with:
+          name: inkydu-preview
+          path: preview/
+          if-no-files-found: warn

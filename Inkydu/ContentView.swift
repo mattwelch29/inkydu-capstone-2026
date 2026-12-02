@@ -148,7 +148,38 @@ struct ContentView: View {
             }
             .toolbar(.hidden, for: .navigationBar)
         }
+        .task {
+            #if DEBUG
+            await runCIPreviewIfRequested()
+            #endif
+        }
     }
+
+    #if DEBUG
+    /// Developer/CI-only hook, compiled out of Release builds: lets the GitHub Actions
+    /// "preview" job open a story directly (no taps are possible in a headless Simulator)
+    /// and step through a few pages so the recording shows the real story screen.
+    /// Triggered only by launch arguments, e.g.
+    ///   simctl launch <udid> com.inkydu.app -InkyduPreviewStory story2 -InkyduPreviewPageSeconds 12
+    /// Reads nothing about the child and persists nothing.
+    private func runCIPreviewIfRequested() async {
+        let defaults = UserDefaults.standard
+        guard let storyFileName = defaults.string(forKey: "InkyduPreviewStory") else { return }
+        let pageSeconds = max(defaults.double(forKey: "InkyduPreviewPageSeconds"), 0)
+
+        viewModel.openLibrary()
+        try? await Task.sleep(for: .seconds(2))
+        viewModel.startBook(named: storyFileName)
+        try? await Task.sleep(for: .seconds(3))
+        viewModel.beginStoryPlayback()
+
+        guard pageSeconds > 0 else { return }
+        for _ in 0..<4 {
+            try? await Task.sleep(for: .seconds(pageSeconds))
+            viewModel.moveToNextPage()
+        }
+    }
+    #endif
 }
 
 struct LaunchScreen: View {
