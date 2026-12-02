@@ -67,7 +67,7 @@ jobs:
     name: App preview (Bunnyfield VS McFluff)
     runs-on: macos-latest
     needs: app
-    timeout-minutes: 30
+    timeout-minutes: 50
     env:
       PREVIEW_STORY: story
       PREVIEW_PAGES: "1 2 3 4 5 6 7 8 9 10 11 12"
@@ -106,26 +106,36 @@ jobs:
           xcrun simctl bootstatus "$IPHONE" -b
           xcrun simctl bootstatus "$IPAD" -b
       - name: Walk through Bunnyfield VS McFluff (screenshots + iPhone recording)
+        # Capped below the job limit so "Upload preview" always runs and keeps
+        # whatever was captured, even if something hangs.
         timeout-minutes: 20
         run: |
-          set -euo pipefail
+          set -uo pipefail
           APP=build/Build/Products/Debug-iphonesimulator/Inkydu.app
           mkdir -p preview/iphone preview/ipad
-          xcrun simctl install "$IPHONE" "$APP"
-          xcrun simctl install "$IPAD" "$APP"
+
+          # lim <seconds> <cmd...>: run a command but kill it if it takes too long, so
+          # one stuck simctl call can't freeze the whole walkthrough.
+          lim() { local t=$1; shift; perl -e 'alarm shift; exec @ARGV' "$t" "$@"; }
+          note() { echo "::notice::$*"; }
+
+          lim 120 xcrun simctl install "$IPHONE" "$APP" || note "install on iPhone failed"
+          lim 120 xcrun simctl install "$IPAD" "$APP" || note "install on iPad failed"
 
           # launch <device> <stage> <story> <page> <hunt 0|1> [narrate 0|1], via the DEBUG preview hooks
           launch() {
+            lim 20 xcrun simctl terminate "$1" com.inkydu.app >/dev/null 2>&1 || true
             SIMCTL_CHILD_INKYDU_PREVIEW_STAGE="$2" \
             SIMCTL_CHILD_INKYDU_PREVIEW_STORY="$3" \
             SIMCTL_CHILD_INKYDU_PREVIEW_PAGE="$4" \
             SIMCTL_CHILD_INKYDU_PREVIEW_HUNT="$5" \
             SIMCTL_CHILD_INKYDU_PREVIEW_NARRATE="${6:-0}" \
-              xcrun simctl launch --terminate-running-process "$1" com.inkydu.app >/dev/null
+              lim 30 xcrun simctl launch "$1" com.inkydu.app >/dev/null \
+              || note "launch timed out/failed: stage='$2' story='$3' page='$4'"
           }
-          # shot <device> <file>: screenshot, rotated upright if the story is landscape
+          # shot <device> <file> [story]: screenshot, rotated upright if the story is landscape
           shot() {
-            xcrun simctl io "$1" screenshot "$2" >/dev/null 2>&1 || return 0
+            lim 20 xcrun simctl io "$1" screenshot "$2" >/dev/null 2>&1 || { note "screenshot failed: $2"; return 0; }
             w=$(sips -g pixelWidth "$2" | awk '/pixelWidth/{print $2}')
             h=$(sips -g pixelHeight "$2" | awk '/pixelHeight/{print $2}')
             if [ "${3:-}" = story ] && [ "$w" -lt "$h" ]; then sips -r 270 "$2" >/dev/null; fi
@@ -135,35 +145,34 @@ jobs:
             python3 -c "import json,sys; print(max(w['end'] for w in json.load(open(sys.argv[1]))))" \
               "Inkydu/NarrationTimings/${PREVIEW_STORY}_page$1.json" 2>/dev/null || echo 8
           }
-          walk() {  # walk <device> <outdir>
+          walk() {  # walk <device> <outdir> <label>
             launch "$1" library "" "" 0; sleep 4; shot "$1" "$2/00-library.png"
             for p in $PREVIEW_PAGES; do
               total=$(narration_seconds "$p")
               # Let the page load (~2s), screenshot mid-read so a highlighted word shows,
               # then wait out the rest of the narration plus a short pause.
               launch "$1" "" "$PREVIEW_STORY" "$p" 0 1
-              half=$(python3 -c "print(2 + $total / 2)")
-              rest=$(python3 -c "print($total / 2 + 2.5)")
-              sleep "$half"
+              sleep "$(python3 -c "print(2 + $total / 2)")"
               shot "$1" "$(printf '%s/page-%02d.png' "$2" "$p")" story
-              sleep "$rest"
-              echo "page $p: ${total}s of narration"
+              sleep "$(python3 -c "print($total / 2 + 2.5)")"
+              note "$3 page $p done (${total}s narration)"
             done
             launch "$1" "" "$PREVIEW_STORY" "$PREVIEW_HUNT_PAGE" 1; sleep 5
             shot "$1" "$2/page-${PREVIEW_HUNT_PAGE}-find-oinky-hint.png" story
             launch "$1" end "" "" 0; sleep 4; shot "$1" "$2/99-end.png"
+            lim 20 xcrun simctl terminate "$1" com.inkydu.app >/dev/null 2>&1 || true
           }
 
           xcrun simctl io "$IPHONE" recordVideo --codec=h264 --force preview/bunnyfield-iphone.mp4 &
           REC=$!
           sleep 3
-          walk "$IPHONE" preview/iphone
-          kill -INT "$REC" || true
-          wait "$REC" || true
+          walk "$IPHONE" preview/iphone iPhone
+          # Stop recording; give it 30s to finish writing the file, then force it.
+          kill -INT "$REC" 2>/dev/null || true
+          for _ in $(seq 1 30); do kill -0 "$REC" 2>/dev/null || break; sleep 1; done
+          kill -9 "$REC" 2>/dev/null || true
 
-          walk "$IPAD" preview/ipad
-          xcrun simctl terminate "$IPHONE" com.inkydu.app || true
-          xcrun simctl terminate "$IPAD" com.inkydu.app || true
+          walk "$IPAD" preview/ipad iPad
           ls -laR preview
       - name: Upload preview
         if: always()
