@@ -56,3 +56,66 @@ jobs:
           name: ios-test-results
           path: ${{ runner.temp }}/InkyduTests.xcresult
           if-no-files-found: ignore
+
+  preview:
+    # See the app without a Mac: builds Debug, runs it in Simulators using the existing
+    # DEBUG-only INKYDU_PREVIEW_* hooks (scripts/capture-screenshots.py), and uploads
+    # screenshots plus an iPhone screen recording as the "inkydu-preview" artifact.
+    # Video only — the preview hooks suppress narration, mic, and network.
+    name: App preview (Simulator screenshots + recording)
+    runs-on: macos-latest
+    needs: app
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build Debug app for Simulator
+        run: |
+          set -o pipefail
+          xcodebuild build \
+            -project Inkydu.xcodeproj -scheme Inkydu -configuration Debug \
+            -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" 2>&1 | tail -n 30
+      - name: Create simulators matching the screenshot script's sizes
+        run: |
+          set -euo pipefail
+          pick() {  # newest device type whose name starts with $1
+            xcrun simctl list devicetypes -j | python3 -c "
+          import sys, json
+          names = [t['identifier'] for t in json.load(sys.stdin)['devicetypes'] if t['name'].startswith(sys.argv[1])]
+          print(sorted(names)[-1])" "$1"
+          }
+          RUNTIME=$(xcrun simctl list runtimes -j | python3 -c "
+          import sys, json
+          print([r['identifier'] for r in json.load(sys.stdin)['runtimes'] if r['platform'] == 'iOS' and r['isAvailable']][-1])")
+          IPHONE=$(xcrun simctl create "Preview iPhone" "$(pick 'iPhone 17 Pro Max' || pick 'iPhone 16 Pro Max')" "$RUNTIME")
+          IPAD=$(xcrun simctl create "Preview iPad" "$(pick 'iPad Pro 13-inch')" "$RUNTIME")
+          echo "IPHONE=$IPHONE" >> "$GITHUB_ENV"
+          echo "IPAD=$IPAD" >> "$GITHUB_ENV"
+          xcrun simctl bootstatus "$IPHONE" -b
+          xcrun simctl bootstatus "$IPAD" -b
+      - name: Capture screenshots and iPhone recording
+        timeout-minutes: 15
+        run: |
+          set -euo pipefail
+          APP=build/Build/Products/Debug-iphonesimulator/Inkydu.app
+          mkdir -p preview
+          xcrun simctl io "$IPHONE" recordVideo --codec=h264 --force preview/iphone.mp4 &
+          REC=$!
+          sleep 3
+          python3 scripts/capture-screenshots.py --app "$APP" --output preview \
+            --devices iphone --iphone "$IPHONE"
+          python3 scripts/capture-screenshots.py --app "$APP" --output preview \
+            --devices iphone --iphone "$IPHONE" --scenes find-oinky --accessibility || true
+          kill -INT "$REC" || true
+          wait "$REC" || true
+          python3 scripts/capture-screenshots.py --app "$APP" --output preview/ipad \
+            --devices ipad --ipad "$IPAD"
+          ls -laR preview
+      - name: Upload preview
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: inkydu-preview
+          path: preview/
+          if-no-files-found: warn
