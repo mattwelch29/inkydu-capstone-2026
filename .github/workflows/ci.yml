@@ -66,8 +66,10 @@ jobs:
     # muted, no network) so the read-along highlight runs; the recording has no audio.
     name: App preview (Bunnyfield VS McFluff)
     # Independent of the "app" tests job (no `needs:`) so a macOS runner shortage on
-    # one job doesn't skip the other; macos-26 is the image this preview was built on.
-    runs-on: macos-26
+    # one job doesn't skip the other. Intel runner because the arm64 macOS pool
+    # repeatedly failed to acquire a runner (GitHub capacity, Dec 2026); switch back
+    # to macos-26 / macos-latest once that clears.
+    runs-on: macos-15-intel
     timeout-minutes: 50
     env:
       PREVIEW_STORY: story
