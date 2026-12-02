@@ -58,59 +58,89 @@ jobs:
           if-no-files-found: ignore
 
   preview:
-    # See the app without a Mac: builds Debug, runs it in Simulators using the existing
-    # DEBUG-only INKYDU_PREVIEW_* hooks (scripts/capture-screenshots.py), and uploads
-    # screenshots plus an iPhone screen recording as the "inkydu-preview" artifact.
-    # Video only — the preview hooks suppress narration, mic, and network.
-    name: App preview (Simulator screenshots + recording)
+    # See the app without a Mac: builds Debug and walks through "Bunnyfield VS McFluff"
+    # (story pack "story", pages 1-12) in iPhone and iPad Simulators using the existing
+    # DEBUG-only INKYDU_PREVIEW_* launch hooks (see ContentView.swift). Uploads one
+    # screenshot per page per device plus an iPhone screen recording as the
+    # "inkydu-preview" artifact. Video only: the hooks suppress narration, mic, network.
+    name: App preview (Bunnyfield VS McFluff)
     runs-on: macos-latest
     needs: app
     timeout-minutes: 30
+    env:
+      PREVIEW_STORY: story
+      PREVIEW_PAGES: "1 2 3 4 5 6 7 8 9 10 11 12"
+      PREVIEW_HUNT_PAGE: "8"
     steps:
       - uses: actions/checkout@v4
       - name: Build Debug app for Simulator
         run: |
           set -o pipefail
-          xcodebuild build \
-            -project Inkydu.xcodeproj -scheme Inkydu -configuration Debug \
-            -destination 'generic/platform=iOS Simulator' \
-            -derivedDataPath build \
-            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" 2>&1 | tail -n 30
-      - name: Create simulators matching the screenshot script's sizes
+          xcodebuild build             -project Inkydu.xcodeproj -scheme Inkydu -configuration Debug             -destination 'generic/platform=iOS Simulator'             -derivedDataPath build             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" 2>&1 | tail -n 30
+      - name: Create iPhone and iPad simulators
         run: |
           set -euo pipefail
-          pick() {  # newest device type whose name starts with $1
+          pick() {  # newest device type whose name starts with any of the given prefixes
             xcrun simctl list devicetypes -j | python3 -c "
           import sys, json
-          names = [t['identifier'] for t in json.load(sys.stdin)['devicetypes'] if t['name'].startswith(sys.argv[1])]
-          print(sorted(names)[-1])" "$1"
+          types = json.load(sys.stdin)['devicetypes']
+          for prefix in sys.argv[1:]:
+              names = sorted(t['identifier'] for t in types if t['name'].startswith(prefix))
+              if names:
+                  print(names[-1]); break
+          else:
+              sys.exit('no device type for ' + ', '.join(sys.argv[1:]))" "$@"
           }
           RUNTIME=$(xcrun simctl list runtimes -j | python3 -c "
           import sys, json
           print([r['identifier'] for r in json.load(sys.stdin)['runtimes'] if r['platform'] == 'iOS' and r['isAvailable']][-1])")
-          IPHONE=$(xcrun simctl create "Preview iPhone" "$(pick 'iPhone 17 Pro Max' || pick 'iPhone 16 Pro Max')" "$RUNTIME")
-          IPAD=$(xcrun simctl create "Preview iPad" "$(pick 'iPad Pro 13-inch')" "$RUNTIME")
+          IPHONE=$(xcrun simctl create "Preview iPhone" "$(pick 'iPhone 17 Pro Max' 'iPhone 16 Pro Max' 'iPhone')" "$RUNTIME")
+          IPAD=$(xcrun simctl create "Preview iPad" "$(pick 'iPad Pro 13-inch' 'iPad')" "$RUNTIME")
           echo "IPHONE=$IPHONE" >> "$GITHUB_ENV"
           echo "IPAD=$IPAD" >> "$GITHUB_ENV"
           xcrun simctl bootstatus "$IPHONE" -b
           xcrun simctl bootstatus "$IPAD" -b
-      - name: Capture screenshots and iPhone recording
+      - name: Walk through Bunnyfield VS McFluff (screenshots + iPhone recording)
         timeout-minutes: 15
         run: |
           set -euo pipefail
           APP=build/Build/Products/Debug-iphonesimulator/Inkydu.app
-          mkdir -p preview
-          xcrun simctl io "$IPHONE" recordVideo --codec=h264 --force preview/iphone.mp4 &
+          mkdir -p preview/iphone preview/ipad
+          xcrun simctl install "$IPHONE" "$APP"
+          xcrun simctl install "$IPAD" "$APP"
+
+          # launch <device> <stage> <story> <page> <hunt 0|1>, via the DEBUG preview hooks
+          launch() {
+            SIMCTL_CHILD_INKYDU_PREVIEW_STAGE="$2"             SIMCTL_CHILD_INKYDU_PREVIEW_STORY="$3"             SIMCTL_CHILD_INKYDU_PREVIEW_PAGE="$4"             SIMCTL_CHILD_INKYDU_PREVIEW_HUNT="$5"               xcrun simctl launch --terminate-running-process "$1" com.inkydu.app >/dev/null
+          }
+          # shot <device> <file>: screenshot, rotated upright if the story is landscape
+          shot() {
+            xcrun simctl io "$1" screenshot "$2" >/dev/null 2>&1 || return 0
+            w=$(sips -g pixelWidth "$2" | awk '/pixelWidth/{print $2}')
+            h=$(sips -g pixelHeight "$2" | awk '/pixelHeight/{print $2}')
+            if [ "${3:-}" = story ] && [ "$w" -lt "$h" ]; then sips -r 270 "$2" >/dev/null; fi
+          }
+          walk() {  # walk <device> <outdir> <seconds per page>
+            launch "$1" library "" "" 0; sleep 4; shot "$1" "$2/00-library.png"
+            for p in $PREVIEW_PAGES; do
+              launch "$1" "" "$PREVIEW_STORY" "$p" 0; sleep "$3"
+              shot "$1" "$(printf '%s/page-%02d.png' "$2" "$p")" story
+            done
+            launch "$1" "" "$PREVIEW_STORY" "$PREVIEW_HUNT_PAGE" 1; sleep "$3"
+            shot "$1" "$2/page-${PREVIEW_HUNT_PAGE}-find-oinky-hint.png" story
+            launch "$1" end "" "" 0; sleep 4; shot "$1" "$2/99-end.png"
+          }
+
+          xcrun simctl io "$IPHONE" recordVideo --codec=h264 --force preview/bunnyfield-iphone.mp4 &
           REC=$!
           sleep 3
-          python3 scripts/capture-screenshots.py --app "$APP" --output preview \
-            --devices iphone --iphone "$IPHONE"
-          python3 scripts/capture-screenshots.py --app "$APP" --output preview \
-            --devices iphone --iphone "$IPHONE" --scenes find-oinky --accessibility || true
+          walk "$IPHONE" preview/iphone 5
           kill -INT "$REC" || true
           wait "$REC" || true
-          python3 scripts/capture-screenshots.py --app "$APP" --output preview/ipad \
-            --devices ipad --ipad "$IPAD"
+
+          walk "$IPAD" preview/ipad 4
+          xcrun simctl terminate "$IPHONE" com.inkydu.app || true
+          xcrun simctl terminate "$IPAD" com.inkydu.app || true
           ls -laR preview
       - name: Upload preview
         if: always()
