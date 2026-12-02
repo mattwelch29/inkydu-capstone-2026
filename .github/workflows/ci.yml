@@ -62,7 +62,8 @@ jobs:
     # (story pack "story", pages 1-12) in iPhone and iPad Simulators using the existing
     # DEBUG-only INKYDU_PREVIEW_* launch hooks (see ContentView.swift). Uploads one
     # screenshot per page per device plus an iPhone screen recording as the
-    # "inkydu-preview" artifact. Video only: the hooks suppress narration, mic, network.
+    # "inkydu-preview" artifact. Each page plays its bundled narration in full (mic
+    # muted, no network) so the read-along highlight runs; the recording has no audio.
     name: App preview (Bunnyfield VS McFluff)
     runs-on: macos-latest
     needs: app
@@ -76,7 +77,11 @@ jobs:
       - name: Build Debug app for Simulator
         run: |
           set -o pipefail
-          xcodebuild build             -project Inkydu.xcodeproj -scheme Inkydu -configuration Debug             -destination 'generic/platform=iOS Simulator'             -derivedDataPath build             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" 2>&1 | tail -n 30
+          xcodebuild build \
+            -project Inkydu.xcodeproj -scheme Inkydu -configuration Debug \
+            -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" 2>&1 | tail -n 30
       - name: Create iPhone and iPad simulators
         run: |
           set -euo pipefail
@@ -101,7 +106,7 @@ jobs:
           xcrun simctl bootstatus "$IPHONE" -b
           xcrun simctl bootstatus "$IPAD" -b
       - name: Walk through Bunnyfield VS McFluff (screenshots + iPhone recording)
-        timeout-minutes: 15
+        timeout-minutes: 20
         run: |
           set -euo pipefail
           APP=build/Build/Products/Debug-iphonesimulator/Inkydu.app
@@ -109,9 +114,14 @@ jobs:
           xcrun simctl install "$IPHONE" "$APP"
           xcrun simctl install "$IPAD" "$APP"
 
-          # launch <device> <stage> <story> <page> <hunt 0|1>, via the DEBUG preview hooks
+          # launch <device> <stage> <story> <page> <hunt 0|1> [narrate 0|1], via the DEBUG preview hooks
           launch() {
-            SIMCTL_CHILD_INKYDU_PREVIEW_STAGE="$2"             SIMCTL_CHILD_INKYDU_PREVIEW_STORY="$3"             SIMCTL_CHILD_INKYDU_PREVIEW_PAGE="$4"             SIMCTL_CHILD_INKYDU_PREVIEW_HUNT="$5"               xcrun simctl launch --terminate-running-process "$1" com.inkydu.app >/dev/null
+            SIMCTL_CHILD_INKYDU_PREVIEW_STAGE="$2" \
+            SIMCTL_CHILD_INKYDU_PREVIEW_STORY="$3" \
+            SIMCTL_CHILD_INKYDU_PREVIEW_PAGE="$4" \
+            SIMCTL_CHILD_INKYDU_PREVIEW_HUNT="$5" \
+            SIMCTL_CHILD_INKYDU_PREVIEW_NARRATE="${6:-0}" \
+              xcrun simctl launch --terminate-running-process "$1" com.inkydu.app >/dev/null
           }
           # shot <device> <file>: screenshot, rotated upright if the story is landscape
           shot() {
@@ -120,13 +130,26 @@ jobs:
             h=$(sips -g pixelHeight "$2" | awk '/pixelHeight/{print $2}')
             if [ "${3:-}" = story ] && [ "$w" -lt "$h" ]; then sips -r 270 "$2" >/dev/null; fi
           }
-          walk() {  # walk <device> <outdir> <seconds per page>
+          # Seconds of narration on a page, from its word-timing file (last word's end).
+          narration_seconds() {
+            python3 -c "import json,sys; print(max(w['end'] for w in json.load(open(sys.argv[1]))))" \
+              "Inkydu/NarrationTimings/${PREVIEW_STORY}_page$1.json" 2>/dev/null || echo 8
+          }
+          walk() {  # walk <device> <outdir>
             launch "$1" library "" "" 0; sleep 4; shot "$1" "$2/00-library.png"
             for p in $PREVIEW_PAGES; do
-              launch "$1" "" "$PREVIEW_STORY" "$p" 0; sleep "$3"
+              total=$(narration_seconds "$p")
+              # Let the page load (~2s), screenshot mid-read so a highlighted word shows,
+              # then wait out the rest of the narration plus a short pause.
+              launch "$1" "" "$PREVIEW_STORY" "$p" 0 1
+              half=$(python3 -c "print(2 + $total / 2)")
+              rest=$(python3 -c "print($total / 2 + 2.5)")
+              sleep "$half"
               shot "$1" "$(printf '%s/page-%02d.png' "$2" "$p")" story
+              sleep "$rest"
+              echo "page $p: ${total}s of narration"
             done
-            launch "$1" "" "$PREVIEW_STORY" "$PREVIEW_HUNT_PAGE" 1; sleep "$3"
+            launch "$1" "" "$PREVIEW_STORY" "$PREVIEW_HUNT_PAGE" 1; sleep 5
             shot "$1" "$2/page-${PREVIEW_HUNT_PAGE}-find-oinky-hint.png" story
             launch "$1" end "" "" 0; sleep 4; shot "$1" "$2/99-end.png"
           }
@@ -134,11 +157,11 @@ jobs:
           xcrun simctl io "$IPHONE" recordVideo --codec=h264 --force preview/bunnyfield-iphone.mp4 &
           REC=$!
           sleep 3
-          walk "$IPHONE" preview/iphone 5
+          walk "$IPHONE" preview/iphone
           kill -INT "$REC" || true
           wait "$REC" || true
 
-          walk "$IPAD" preview/ipad 4
+          walk "$IPAD" preview/ipad
           xcrun simctl terminate "$IPHONE" com.inkydu.app || true
           xcrun simctl terminate "$IPAD" com.inkydu.app || true
           ls -laR preview

@@ -178,6 +178,12 @@ struct ContentView: View {
                 viewModel.showReadyPopup = false
                 if ProcessInfo.processInfo.environment["INKYDU_PREVIEW_HUNT"] == "1" {
                     viewModel.debugPreviewHuntHint()
+                } else if ProcessInfo.processInfo.environment["INKYDU_PREVIEW_NARRATE"] == "1" {
+                    // CI walkthrough recording: play this page's bundled narration so
+                    // the read-along highlight runs. Mic is muted first so the scene
+                    // never opens a listening turn; still no network (no backend URL).
+                    if !viewModel.isMicrophoneMuted { viewModel.toggleMicrophoneMuted() }
+                    viewModel.beginStoryPlayback()
                 }
             }
         }
