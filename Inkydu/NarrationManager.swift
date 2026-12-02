@@ -111,7 +111,7 @@ final class NarrationManager: NSObject, ObservableObject, AVSpeechSynthesizerDel
 
         configureAudioSessionForSpeech()
 
-        if let url = prerenderedAudioURL(for: text),
+        if let url = Self.prerenderedAudioURL(for: text),
            let player = try? AVAudioPlayer(contentsOf: url),
            player.play() {
             lastPlaybackUsedLocalFallback = false
