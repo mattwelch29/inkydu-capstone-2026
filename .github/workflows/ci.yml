@@ -37,6 +37,7 @@ jobs:
             ${{ runner.os }}-spm-
       - name: Build for iPhone Simulator (no signing)
         run: |
+          set -o pipefail
           xcodebuild build \
             -project Inkydu.xcodeproj \
             -scheme Inkydu \
@@ -45,7 +46,13 @@ jobs:
             -skipMacroValidation \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGN_IDENTITY=""
+            CODE_SIGN_IDENTITY="" 2>&1 | tee build.log || {
+              # Surface the real errors as job annotations so they show on the
+              # run summary page instead of only "exit code 65".
+              grep -E "error:|\*\* BUILD FAILED|xcodebuild: error" build.log | sort -u | head -n 10 \
+                | while IFS= read -r line; do echo "::error::${line}"; done
+              exit 1
+            }
       - name: Compile InkyduTests (build-for-testing only — execution still disabled below)
         timeout-minutes: 10
         run: |
